@@ -20,4 +20,14 @@ export default defineConfig([
       globals: globals.browser,
     },
   },
+  {
+    // Fonctions serveur et tests : exécutés par Node, pas dans le navigateur.
+    files: ['server/**/*.ts', 'api/**/*.ts', 'tests/**/*.ts'],
+    languageOptions: { globals: { ...globals.node, ...globals.browser } },
+  },
+  {
+    // Composants shadcn/ui générés : ils exportent aussi des variantes, c'est voulu.
+    files: ['src/components/ui/**/*.{ts,tsx}'],
+    rules: { 'react-refresh/only-export-components': 'off', 'react-hooks/set-state-in-effect': 'off' },
+  },
 ])
