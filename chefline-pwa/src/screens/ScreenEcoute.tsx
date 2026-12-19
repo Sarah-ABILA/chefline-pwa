@@ -1,62 +1,66 @@
-import { useState, useRef, useEffect } from 'react'
-import type { OrderData } from '@/types'
-
-const WEBHOOK_URL = import.meta.env.VITE_WEBHOOK_URL || 'VOTRE_URL_WEBHOOK_ICI'
+import { useEffect, useRef, useState } from 'react'
+import EnTete from '@/components/EnTete'
+import { analyserAudio, ErreurApi } from '@/lib/api'
+import type { CommandeAnalysee } from '@/types'
 
 interface Props {
   onBack: () => void
-  onDone: (data: OrderData) => void
+  onDone: (analyse: CommandeAnalysee) => void
+  onCodeRefuse: () => void
 }
 
 type State = 'idle' | 'recording' | 'processing'
 
-export default function ScreenEcoute({ onBack, onDone }: Props) {
+export default function ScreenEcoute({ onBack, onDone, onCodeRefuse }: Props) {
   const [state, setState] = useState<State>('idle')
   const [seconds, setSeconds] = useState(0)
+  const [message, setMessage] = useState<string | null>(null)
   const mediaRecorderRef = useRef<MediaRecorder | null>(null)
   const chunksRef = useRef<Blob[]>([])
   const timerRef = useRef<ReturnType<typeof setInterval> | null>(null)
 
   useEffect(() => {
-    return () => { clearInterval(timerRef.current!) }
+    return () => {
+      if (timerRef.current) clearInterval(timerRef.current)
+      mediaRecorderRef.current?.stream.getTracks().forEach((t) => t.stop())
+    }
   }, [])
 
   const formatTime = (s: number) => `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`
 
   async function startRecord() {
+    setMessage(null)
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true })
       chunksRef.current = []
       const mr = new MediaRecorder(stream)
       mr.ondataavailable = (e) => { if (e.data.size > 0) chunksRef.current.push(e.data) }
-      mr.onstop = handleStop
+      mr.onstop = () => { void handleStop(mr.mimeType) }
       mr.start()
       mediaRecorderRef.current = mr
       setState('recording')
       setSeconds(0)
-      timerRef.current = setInterval(() => setSeconds(s => s + 1), 1000)
+      timerRef.current = setInterval(() => setSeconds((s) => s + 1), 1000)
     } catch {
-      alert('Microphone non accessible. Vérifiez les permissions.')
+      setMessage('Microphone inaccessible. Autorisez le micro dans les réglages du navigateur.')
     }
   }
 
   function stopRecord() {
-    clearInterval(timerRef.current!)
+    if (timerRef.current) clearInterval(timerRef.current)
     mediaRecorderRef.current?.stop()
-    mediaRecorderRef.current?.stream.getTracks().forEach(t => t.stop())
+    mediaRecorderRef.current?.stream.getTracks().forEach((t) => t.stop())
     setState('processing')
   }
 
-  async function handleStop() {
-    const blob = new Blob(chunksRef.current, { type: 'audio/webm' })
-    const formData = new FormData()
-    formData.append('audio', blob, 'commande.webm')
+  async function handleStop(mime: string) {
+    // Safari (iPhone) enregistre en mp4, Chrome en webm : on garde le vrai format.
+    const blob = new Blob(chunksRef.current, { type: mime || 'audio/webm' })
     try {
-      const res = await fetch(WEBHOOK_URL, { method: 'POST', body: formData })
-      const data: OrderData = await res.json()
-      onDone(data)
-    } catch {
-      alert('Erreur connexion webhook. Vérifiez que n8n tourne et l\'URL ngrok.')
+      onDone(await analyserAudio(blob))
+    } catch (e) {
+      if (e instanceof ErreurApi && e.statut === 401) return onCodeRefuse()
+      setMessage(e instanceof ErreurApi ? e.message : 'Une erreur est survenue.')
       setState('idle')
       setSeconds(0)
     }
@@ -64,33 +68,20 @@ export default function ScreenEcoute({ onBack, onDone }: Props) {
 
   return (
     <div className="flex flex-col min-h-screen">
-      {/* Header */}
-      <div className="bg-stone-900 px-6 py-5 flex items-center gap-3">
-        <div className="w-2.5 h-2.5 rounded-full bg-orange-600 flex-shrink-0" />
-        <span className="font-black text-white text-lg tracking-wide" style={{ fontFamily: 'Syne, sans-serif' }}>ChefLine</span>
-        <span className="ml-auto text-xs text-stone-500">Enregistrement</span>
-      </div>
+      <EnTete droite="Enregistrement" />
 
       <div className="flex-1 flex flex-col items-center px-6 py-6 gap-5">
-        {/* Record zone */}
         <div className="w-full bg-white rounded-2xl border border-stone-200 p-8 flex flex-col items-center gap-4">
-          {/* Mic */}
           <div className={`w-24 h-24 rounded-full flex items-center justify-center text-4xl transition-all duration-300 ${
-            state === 'recording'
-              ? 'bg-orange-600 animate-pulse'
-              : state === 'processing'
-              ? 'bg-stone-200'
-              : 'bg-orange-50'
+            state === 'recording' ? 'bg-orange-600 animate-pulse' : state === 'processing' ? 'bg-stone-200' : 'bg-orange-50'
           }`}>
             {state === 'processing' ? '⏳' : '🎙'}
           </div>
 
-          {/* Timer */}
           <div className="text-5xl font-black text-orange-600" style={{ fontFamily: 'Syne, sans-serif' }}>
             {formatTime(seconds)}
           </div>
 
-          {/* Status */}
           <div className="font-bold text-stone-900 text-center" style={{ fontFamily: 'Syne, sans-serif' }}>
             {state === 'idle' && 'Appuyez sur DÉMARRER'}
             {state === 'recording' && 'Enregistrement en cours…'}
@@ -98,13 +89,14 @@ export default function ScreenEcoute({ onBack, onDone }: Props) {
           </div>
 
           <p className="text-xs text-stone-400 text-center leading-relaxed">
-            {state === 'idle' && 'Ex : "Sophie, 3 makis saumon, livraison 12 rue de la Paix, 19h30"'}
-            {state === 'recording' && 'Parlez clairement, puis appuyez sur STOP'}
+            {state === 'idle' && 'Ex : « Sophie, trois makis saumon, livraison 12 rue de la Paix, 19 h 30 »'}
+            {state === 'recording' && 'Répétez la commande clairement, puis appuyez sur STOP'}
             {state === 'processing' && 'Transcription et analyse par l\'IA…'}
           </p>
         </div>
 
-        {/* Buttons */}
+        {message && <p role="alert" className="w-full rounded-2xl bg-red-50 border border-red-200 p-3 text-sm text-red-700">{message}</p>}
+
         <div className="w-full flex flex-col gap-3 mt-2">
           <button
             onClick={startRecord}
@@ -130,7 +122,7 @@ export default function ScreenEcoute({ onBack, onDone }: Props) {
 
           <button
             onClick={onBack}
-            disabled={state === 'processing'}
+            disabled={state !== 'idle'}
             className="w-full py-3.5 border border-stone-200 rounded-2xl text-stone-400 text-sm hover:border-stone-400 hover:text-stone-700 disabled:opacity-30 transition-all"
           >
             ← Retour

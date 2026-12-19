@@ -1,69 +1,93 @@
-# 🎙️ ChefLine
+# ChefLine
 
-> PWA de prise de commande vocale pour un restaurant de street food asiatique à Hyères : le gérant dicte la commande pendant qu'il cuisine, et le ticket s'imprime tout seul en cuisine.
-
-[![React](https://img.shields.io/badge/React-19-61DAFB?logo=react&logoColor=black)](https://react.dev/)
-[![TypeScript](https://img.shields.io/badge/TypeScript-6-3178C6?logo=typescript&logoColor=white)](https://www.typescriptlang.org/)
-[![Vite](https://img.shields.io/badge/Vite-8-646CFF?logo=vite&logoColor=white)](https://vitejs.dev/)
-[![n8n](https://img.shields.io/badge/n8n-workflow-EA4B71)](https://n8n.io/)
-[![Statut](https://img.shields.io/badge/Statut-prototype-orange)](#statut-du-projet)
-
-🌐 **Prototype en ligne** : https://chefline-pwa.vercel.app
-
----
-
-## Le besoin
-
-Le gérant prend les commandes par téléphone **tout en préparant les plats**. Il ne peut ni écrire, ni lâcher ce qu'il fait. Le but de ChefLine : qu'il n'ait **rien d'autre à faire que récupérer le ticket imprimé**.
+PWA de prise de commande vocale pour **Dan San**, street food asiatique à Hyères. Dan répète la commande à voix haute pendant l'appel, l'application la transcrit, il vérifie à l'écran, et le ticket sort sur l'imprimante de la cuisine sans qu'il touche un stylo.
 
 ## Comment ça marche
 
-1. Le gérant appuie sur **Démarrer** dans la PWA avant de décrocher.
-2. Il répète la commande à voix haute pendant l'appel. L'application enregistre l'audio (API `MediaRecorder` du navigateur).
-3. L'audio est envoyé à un **workflow n8n** via webhook.
-4. n8n fait transcrire l'audio (**Groq Whisper**) et en extrait la commande : plats, quantités, nom du client, heure de retrait.
-5. Objectif final : envoyer le ticket à l'**imprimante thermique** de la cuisine (Epson, API ePOS-Print). Cette étape reste à configurer sur place.
+```
+Téléphone de Dan (PWA)                Vercel (api/)                         Cuisine
+  enregistre la voix ──► /api/commande ─► Groq Whisper (transcription)
+                                          Claude (extrait la commande en JSON)
+                                          rapprochement avec le menu (code)
+  écran de vérification ◄──────────────── commande analysée
+  « Imprimer » ────────► /api/envoyer ──► file d'attente (Upstash Redis)
+                                                    ▲
+                                  Epson TM-m30II ───┘ interroge /api/impression
+                                  (Server Direct Print)  toutes les ~10 s et imprime
+```
 
-L'interface tient en 4 écrans : accueil, écoute, confirmation de la commande, succès.
+Principes de conception :
 
-## Stack technique
+- **Le prix ne vient jamais du téléphone ni de l'IA.** Le serveur relit chaque prix dans le menu.
+- **L'IA propose, une personne valide.** Une ligne incertaine ou inconnue bloque l'impression tant que Dan n'a pas choisi le plat ou touché « C'est bon ».
+- **Le rapprochement avec la carte est déterministe** (`server/matcher.ts`), donc testable et prévisible : normalisation, alias oraux, similarité avec tolérance aux fautes.
+- **Pas de clé dans le code ni dans le navigateur.** Tout passe par des variables d'environnement côté serveur.
+- La transcription est traitée comme une **donnée** par Claude (balises `<transcription>`), pour limiter les injections de prompt.
 
-| Couche | Choix |
-|---|---|
-| **Front** | React 19, TypeScript, Vite |
-| **UI** | Tailwind CSS, composants shadcn/ui (Radix) |
-| **PWA** | Manifest + service worker, installable sur téléphone |
-| **Orchestration** | n8n (webhook) |
-| **Transcription** | Groq Whisper |
-| **Données** | Carte du restaurant (113 plats) dans Airtable |
-| **Impression** | Epson TM-m30II via ePOS-Print |
-| **Hébergement** | Vercel |
+## Sécurité
 
-## Statut du projet
+- Code d'accès (en-tête `x-chefline-code`, comparaison à temps constant). Sans code configuré, personne n'entre.
+- L'imprimante s'authentifie avec un jeton dans l'URL (`?jeton=`).
+- Limites de débit (20 commandes/min, 30 envois/min), taille audio bornée (1,5 Ko à 4 Mo), entrées nettoyées, XML échappé, erreurs sans détail.
+- Sans Redis configuré sur Vercel, les routes répondent 503 plutôt que de perdre des tickets en silence.
 
-**Prototype fonctionnel, non livré.** Le front est déployé et l'enregistrement fonctionne. Restent à faire avant une mise en service réelle :
-- héberger n8n en ligne (aujourd'hui il tourne en local) ;
-- fiabiliser le rapprochement entre ce qui est dicté et la carte (alias parlés par plat, variantes) ;
-- configurer l'imprimante sur place.
-
-Une refonte est prévue : base de données NocoDB à la place d'Airtable et modèle de données repensé.
-
-## Lancer le projet
+## Installation
 
 ```bash
 cd chefline-pwa
-npm install
-# Créer un fichier .env avec l'URL du webhook n8n :
-# VITE_WEBHOOK_URL=https://votre-instance-n8n/webhook/ChefLine
-npm run dev
+npm ci
+npm run dev:api -- --simule   # terminal 1 : API locale avec faux Groq/Claude (code d'accès : demo)
+npm run dev                   # terminal 2 : l'application sur http://localhost:5173
 ```
 
-## Ce que j'apprends avec ChefLine
+Sans `--simule`, `npm run dev:api` lit `.env.local` (voir `.env.example`) et appelle les vrais services.
 
-- Partir d'un **vrai besoin terrain** et le traduire en parcours utilisateur ultra simple (un seul bouton).
-- Capturer de l'audio dans le navigateur et l'envoyer à un workflow d'automatisation.
-- Orchestrer **IA + automatisation + matériel** (imprimante) de bout en bout.
+Vérifications : `npm run lint`, `npm run typecheck`, `npm test`, `npm run build` (lancées aussi par la CI GitHub).
 
----
+## Mise en ligne (Vercel)
 
-_Sarah Abila — Hyères (83) — [LinkedIn](https://linkedin.com/in/sarah-abila) — [GitHub](https://github.com/Sarah-ABILA)_
+1. Importer le dépôt, **Root Directory = `chefline-pwa`**.
+2. Créer un store **Upstash Redis** (Vercel > Storage). Les variables sont ajoutées toutes seules.
+3. Ajouter `GROQ_API_KEY`, `ANTHROPIC_API_KEY`, `CHEFLINE_CODE`, `PRINTER_TOKEN` (voir `.env.example`).
+4. Importer le vrai menu (ci-dessous), committer, déployer.
+
+## Le menu
+
+`server/menu-donnees.ts` contient un **menu d'exemple fictif** : tant qu'il est là, l'application l'affiche et refuse d'imprimer de vraies commandes (le ticket de test reste permis).
+
+Pour mettre la vraie carte : un fichier `menu_dansan.csv` avec les colonnes `categorie;nom;prix;actif` (séparateur `;` ou `,`), puis :
+
+```bash
+npm run menu:importer -- menu_dansan.csv
+```
+
+`server/alias-donnees.ts` contient les façons de parler (« maki saumon », « nems »…). L'import ne l'écrase jamais : c'est là qu'on ajoute les mots que Dan utilise vraiment.
+
+## Configurer l'imprimante (Epson TM-m30II, Server Direct Print)
+
+Dans l'interface Web Config de l'imprimante : **TM-i Settings > Services > Server Direct Print**.
+
+- URL : `https://<ton-domaine>/api/impression?jeton=<PRINTER_TOKEN>`
+- Intervalle : environ 10 secondes
+- ID : n'importe quel identifiant
+
+Puis, dans l'application, « Imprimer un ticket de test » pour vérifier le trajet de bout en bout. Si les accents sortent mal, mettre `TICKET_STRIP_ACCENTS=1`.
+
+## Points d'attention
+
+- **Offre Vercel Hobby** : réservée à un usage non commercial. Un restaurant relève plutôt de l'offre Pro, ou d'un autre hébergeur.
+- **Quotas** : l'imprimante interroge le serveur toutes les ~10 s, soit environ 8 600 appels et commandes Redis par jour. À comparer aux quotas Upstash et Vercel.
+- **HTTPS** : certaines imprimantes ne font pas confiance au certificat sans import du certificat racine. À tester sur place.
+- **Seuils de rapprochement** (`server/matcher.ts`) : réglés sur des données fictives, à ajuster avec de vraies commandes.
+- Les appels réels à Groq, Claude et à l'imprimante n'ont pas pu être testés sans clés ni matériel : seuls les mocks sont couverts par les tests.
+
+## Structure
+
+```
+chefline-pwa/
+  api/      routes Vercel (commande, envoyer, menu, impression)
+  server/   logique métier : extraction, matcher, ticket, file, SDP, stockage
+  src/      application React (écrans, composants, lib)
+  tests/    tests Vitest
+  scripts/  import du menu, serveur API local
+```
